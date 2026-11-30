@@ -1224,7 +1224,7 @@ module auteur_dotp
   assign final_exp_d                                 = final_exp_pre_overflow;
 
   assign final_mant_pre_round = mant_acc_lz < MantAccIntWidth ? mant_acc_unsigned >> (MantAccIntWidth - 1 - mant_acc_lz) : mant_acc_unsigned << (mant_acc_lz - MantAccIntWidth + 1);
-  assign final_mant_d         = final_mant_pre_round[OutSuperFmtManBits+AccRoundBits-1:AccRoundBits] + final_mant_pre_round[AccRoundBits-1];
+  assign final_mant_d         = final_mant_pre_round[OutSuperFmtManBits+AccRoundBits-1:AccRoundBits] + (AccRoundBits != 0 ? final_mant_pre_round[AccRoundBits-1] : '0);
 
   assign final_sign_d         = mant_acc_q[MantAccWidth-1];
 

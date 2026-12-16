@@ -2,7 +2,9 @@
 
 import auteur_pkg::*;
 
-module tb_auteur_dotp;
+module tb_auteur_ce;
+  parameter bit             DumpVcd = `DUMP_VCD;
+
   parameter int unsigned    BaseInFmtWidth = auteur_dtypes::BaseElementWidth;
   parameter int unsigned    ScaleFmtWidth = auteur_dtypes::ScaleWidth;
   parameter int unsigned    OutFmtWidth = auteur_dtypes::OutWidth;
@@ -17,7 +19,7 @@ module tb_auteur_dotp;
   parameter int unsigned    ScaleSuperFmtManBits = auteur_encodings::ScaleSuperFmtManBits;
   parameter int unsigned    ScaleSuperFmtExpBits = auteur_encodings::ScaleSuperFmtExpBits;
   parameter bit             InManUnnorm = auteur_encodings::ElementManUnnorm;
-  parameter int unsigned    AccRoundBits = 1;
+  parameter int unsigned    AccExtraBits = 1;
   parameter dotp_pipe_cfg_t PipeCfg = '{default: '0};
   parameter int unsigned    NrInFormats = auteur_dtypes::NrElementTypes;
   parameter fp_encoding_t   InFpEncoding [NrInFormats-1:0] = auteur_dtypes::ElementTypes;
@@ -100,7 +102,7 @@ module tb_auteur_dotp;
     .ScaleSuperFmtManBits (ScaleSuperFmtManBits),
     .ScaleSuperFmtExpBits (ScaleSuperFmtExpBits),
     .InManUnnorm (InManUnnorm),
-    .AccRoundBits (AccRoundBits),
+    .AccExtraBits (AccExtraBits),
     .YDelay (0),
     .ScalesDelay (0),
     .PipeCfg (PipeCfg),
@@ -121,8 +123,13 @@ module tb_auteur_dotp;
     forever #5 clk_i = ~clk_i;
   end
 
+  logic [OutFmtWidth-1:0] last_z;
+
+  logic last_iter;
+
   initial begin
     int stimuli_file;
+    logic fist_iter;
 
     rst_ni = '1;
     cfg_i = '0;
@@ -154,14 +161,27 @@ module tb_auteur_dotp;
     y_valid_i = '1;
     scale_valid_i = '1;
 
+    fist_iter = 1'b1;
+
     while (!$feof(stimuli_file)) begin
-      $fscanf(stimuli_file, "%h %h %h %h %h %h", x, w, x_scale, w_scale, y_i, cfg_i);
+      $fscanf(stimuli_file, "%h %h %h %h %h %h %h", x, w, x_scale, w_scale, y_i, cfg_i, last_iter);
 
       x_i = element_permute(x, cfg_i.in_fmt);
       w_i = element_permute(w, cfg_i.in_fmt);
       x_scale_i = scale_permute(x_scale, cfg_i.scale_fmt);
       w_scale_i = scale_permute(w_scale, cfg_i.scale_fmt);
+
+      if (!fist_iter)
+        y_i = last_z;
+
+      if (last_iter)
+        fist_iter = 1;
+      else
+        fist_iter = 0;
+
       @(negedge clk_i);
+
+      last_z = z_o;
     end
 
     in_valid_i = '0;
@@ -172,7 +192,15 @@ module tb_auteur_dotp;
   end
 
   initial begin
+    if (DumpVcd) begin
+      $dumpfile("tb_auteur_ce.vcd");
+      $dumpvars();
+    end
+  end
+
+  initial begin
     int results_file;
+    int actual_file;
     int errors;
     int index;
     int res;
@@ -186,15 +214,24 @@ module tb_auteur_dotp;
           $finish();
     end
 
+    actual_file = $fopen("./actual_results.txt", "w");
+    if (actual_file == 0) begin
+          $display("Could not open actual results file");
+          $finish();
+    end
+
     forever begin
       @(negedge clk_i)
-      if (z_valid_o === 1'b1) begin
+      # 1ps;
+      if (z_valid_o === 1'b1 && last_iter) begin
         $fscanf(results_file, "%h\n", res);
 
         if ((z_o !== res) || $isunknown(z_o)) begin
           errors += 1;
           $display("MISMATCH @ %d: expexted\t%h; got\t%h", index, res, z_o);
         end
+
+        $fdisplay(actual_file, "%h", z_o);
 
         if ($feof(results_file)) begin
           $fclose(results_file);

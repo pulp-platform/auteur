@@ -22,7 +22,7 @@ module auteur_dotp
   // This is useful when combining two narrow formats whose combined explicit mantissa bits are insufficient to fill the mantissa of a wider target format.
   // As an example, expanding two E2M1 inputs into one E4M3 format requires these explicit leading 1s to fill the target mantissa.
   parameter bit             InManUnnorm = 0,
-  parameter int unsigned    AccRoundBits = 1,
+  parameter int unsigned    AccExtraBits = 1,
   parameter int unsigned    YDelay = 0,
   parameter int unsigned    ScalesDelay = 0,
   parameter dotp_pipe_cfg_t PipeCfg = '{default: '0},
@@ -86,10 +86,10 @@ module auteur_dotp
     return res;
   endfunction
 
-  localparam int unsigned MantAccFracWidth = OutSuperFmtManBits + AccRoundBits;
-  localparam int unsigned MantAccIntWidth  = $clog2(NrIn+1) + 3 + 1; // Maximum possible number of carry bits + largest mantissa overflow + implicit 1
+  localparam int unsigned MantAccFracWidth = OutSuperFmtManBits + AccExtraBits;
+  localparam int unsigned MantAccIntWidth  = $clog2(NrIn) + 2 + 1; // Maximum possible number of carry bits + largest mantissa overflow + implicit 1
   localparam int unsigned MantAccWidth     = 1 + MantAccIntWidth + MantAccFracWidth; // We add the sign bit
-  localparam int unsigned ShiftAmountWidth = $clog2(3+1+MantAccFracWidth);
+  localparam int unsigned ShiftAmountWidth = $clog2(2+1+MantAccFracWidth);
   localparam int unsigned MaxInWidth       = get_max_width(NrJoinsPerStage, NrJoinStages);
   localparam int unsigned NrInMaxWidth     = NrIn / MaxInWidth;
   localparam int unsigned MaxStageWidth    = get_max_stage_width();
@@ -871,25 +871,20 @@ module auteur_dotp
     end
   end
 
-  localparam int unsigned ScaleNormWidth = OutSuperFmtExpBits + 2;
 
   logic [NrBlocks-1:0][MaxInWidth*InSuperFmtExpBits:0] max_in_prod_exps_norm_wide;
 
   logic [NrBlocks-1:0][OutSuperFmtExpBits:0]           max_in_prod_exps_norm_wide_pad,
                                                        scale_prod_exp_pad;
 
-  logic [NrBlocks-1:0][OutSuperFmtExpBits-1:0]         inputs_max_exp_norm;
-  logic [NrBlocks-1:0]                                 inputs_max_exp_overflow;
-  logic signed [NrBlocks-1:0][ScaleNormWidth-1:0]      scale_exp_norm;
+  logic [NrBlocks-1:0][OutSuperFmtExpBits+1:0]         inputs_max_exp_norm;
+  logic [NrBlocks-1:0][OutSuperFmtExpBits+1:0]         scale_exp_norm;
 
-  logic signed [NrBlocks-1:0][ScaleNormWidth-1:0]      in_scale_prod_exp_norm_d;
-  logic [NrBlocks-1:0]                                 in_scale_prod_exp_norm_overflow;
+  logic [NrBlocks-1:0][OutSuperFmtExpBits+1:0]         in_scale_prod_exp_norm_d;
 
-  logic [OutSuperFmtExpBits-1:0]                       absolute_max_exp_d, absolute_max_exp_q;
+  logic [OutSuperFmtExpBits+1:0]                       absolute_max_exp_d, absolute_max_exp_q;
 
-  logic [NrBlocks-1:0][OutSuperFmtExpBits-1:0]         scale_shift_adj_d, scale_shift_adj_q;
-
-  logic                                                maximum_exponent_overflow_d, maximum_exponent_overflow_q;
+  logic [NrBlocks-1:0][OutSuperFmtExpBits+1:0]         scale_shift_adj_d, scale_shift_adj_q;
 
   logic                                                maximum_exponent_valid_d, maximum_exponent_valid_q;
 
@@ -924,7 +919,8 @@ module auteur_dotp
     if (MaxInWidth*InSuperFmtExpBits < OutSuperFmtExpBits) begin
       assign max_in_prod_exps_norm_wide_pad[b] = {max_in_prod_exps_norm_wide[b][MaxInWidth*InSuperFmtExpBits-:2],{(OutSuperFmtExpBits-MaxInWidth*InSuperFmtExpBits){1'b0}},max_in_prod_exps_norm_wide[b][MaxInWidth*InSuperFmtExpBits-2:0]};
     end else begin
-      assign max_in_prod_exps_norm_wide_pad[b] = {max_in_prod_exps_norm_wide[b][MaxInWidth*InSuperFmtExpBits-:2],max_in_prod_exps_norm_wide[b][OutSuperFmtExpBits-2:0]};
+      // Here we assume an overflowing exponent is always representable with OutSuperFmtExpBits+1 bits
+      assign max_in_prod_exps_norm_wide_pad[b] = {max_in_prod_exps_norm_wide[b][MaxInWidth*InSuperFmtExpBits],max_in_prod_exps_norm_wide[b][OutSuperFmtExpBits-1],max_in_prod_exps_norm_wide[b][OutSuperFmtExpBits-2:0]};
     end
 
     if (ScaleSuperFmtExpBits < OutSuperFmtExpBits) begin
@@ -934,34 +930,27 @@ module auteur_dotp
     end
 
     // Again, here we assume no valid input format can have more exponent bits than the output super format
-    assign {inputs_max_exp_overflow[b],inputs_max_exp_norm[b]} = max_in_prod_exps_norm_wide_pad[b] - OutSuperFmtBias;
+    assign inputs_max_exp_norm[b] = max_in_prod_exps_norm_wide_pad[b] - OutSuperFmtBias;
 
     // We need to make this signed in case scale exponent products end up being smaller than the output format bias
-    assign scale_exp_norm[b]                  = signed'(scale_prod_exp_pad[b]) - OutSuperFmtBias;
-    assign in_scale_prod_exp_norm_d[b]        = signed'(inputs_max_exp_norm[b]) + scale_exp_norm[b] - OutSuperFmtBias;
-    assign in_scale_prod_exp_norm_overflow[b] = ~in_scale_prod_exp_norm_d[b][ScaleNormWidth-1] && (in_scale_prod_exp_norm_d[b] >= (1 << OutSuperFmtExpBits));
+    assign scale_exp_norm[b]                  = scale_prod_exp_pad[b] - OutSuperFmtBias;
+    assign in_scale_prod_exp_norm_d[b]        = inputs_max_exp_norm[b] + scale_exp_norm[b] - OutSuperFmtBias;
   end
 
   // We now find the absolue maximum exponent and use it to calculate the shift adjustments
-  logic signed [ScaleNormWidth-1:0] absolute_max_exp_signed;
-
   always_comb begin : assign_absolute_max_exp
-    absolute_max_exp_signed = 0;
+    absolute_max_exp_d = 1 << (OutSuperFmtExpBits+1);
 
     for (int unsigned b = 0; b < NrBlocks; b++) begin
-      if (signed'(in_scale_prod_exp_norm_d[b]) > absolute_max_exp_signed) begin
-        absolute_max_exp_signed = in_scale_prod_exp_norm_d[b];
+      if (signed'(in_scale_prod_exp_norm_d[b]) > signed'(absolute_max_exp_d)) begin
+        absolute_max_exp_d = in_scale_prod_exp_norm_d[b];
       end
     end
-
-    absolute_max_exp_d = absolute_max_exp_signed < 0 ? '0 : absolute_max_exp_signed[OutSuperFmtExpBits-1:0];
   end
 
   for (genvar b = 0; b < NrBlocks; b++) begin : assign_scale_shift_adj
     assign scale_shift_adj_d[b] = absolute_max_exp_d - in_scale_prod_exp_norm_d[b];
   end
-
-  assign maximum_exponent_overflow_d = |in_scale_prod_exp_norm_overflow || |inputs_max_exp_overflow;
 
   assign maximum_exponent_valid_d = prod_exp_valid_fifo_q;
 
@@ -970,12 +959,9 @@ module auteur_dotp
   `AUTEUR_PIPE(cfg_exp_max_exp_pipe, PipeCfg.input_path.exponent_path.maximum_exponent, dotp_cfg_t, cfg_exp_max_exp_d, cfg_exp_max_exp_q, maximum_exponent_valid_d)
 
   `AUTEUR_PIPE(in_shifts_wrt_in_pipe, PipeCfg.input_path.exponent_path.maximum_exponent, logic [NrBlocks-1:0][NrMaxElementsPerBlock-1:0][MaxInWidth-1:0][InSuperFmtExpBits:0], in_shifts_wrt_in_d, in_shifts_wrt_in_q, maximum_exponent_valid_d)
-  `AUTEUR_PIPE(absolute_max_exp_pipe, PipeCfg.input_path.exponent_path.maximum_exponent, logic [OutSuperFmtExpBits-1:0]                                                      , absolute_max_exp_d, absolute_max_exp_q, maximum_exponent_valid_d)
+  `AUTEUR_PIPE(absolute_max_exp_pipe, PipeCfg.input_path.exponent_path.maximum_exponent, logic [OutSuperFmtExpBits+1:0]                                                      , absolute_max_exp_d, absolute_max_exp_q, maximum_exponent_valid_d)
   `AUTEUR_PIPE(scale_shift_adj_pipe , PipeCfg.input_path.exponent_path.maximum_exponent, logic [NrBlocks-1:0][OutSuperFmtExpBits-1:0]                                        , scale_shift_adj_d , scale_shift_adj_q , maximum_exponent_valid_d)
   `AUTEUR_PIPE_VALID(in_scale_prod_exp_norm_valid, PipeCfg.input_path.exponent_path.maximum_exponent, maximum_exponent_valid_d, maximum_exponent_valid_q)
-
-  `AUTEUR_PIPE(maximum_exponent_overflow_pipe, get_exp_overflow_delay(PipeCfg), logic, maximum_exponent_overflow_d, maximum_exponent_overflow_q, maximum_exponent_valid_d)
-
 
   logic [OutSuperFmtExpBits-1:0] y_exp_q;
   if (SyncWithFifos) begin
@@ -984,7 +970,7 @@ module auteur_dotp
     `AUTEUR_PIPE(y_fifo_max_exp, get_max_exp_delay(PipeCfg)-YDelay, logic [OutSuperFmtExpBits-1:0], y_i.exponent, y_exp_q, y_valid_i)
   end
 
-  logic [OutSuperFmtExpBits-1:0] max_exp_final_shifts_d, max_exp_final_shifts_q;
+  logic [OutSuperFmtExpBits+1:0] max_exp_final_shifts_d, max_exp_final_shifts_q;
 
   logic [OutSuperFmtExpBits-1:0] y_shift_wide;
   logic [OutSuperFmtExpBits-1:0] in_shift_wide;
@@ -1071,11 +1057,12 @@ module auteur_dotp
   logic                                  in_shifts_final_valid_d, in_shifts_final_valid_q;
 
   for (genvar i = 0; i < NrIn; i++) begin : assign_final_input_shifts
-    logic [1:0]                  overflow;
-    logic                        overflow_adj;
-    logic [ShiftAmountWidth-1:0] local_shift;
-    logic [ShiftAmountWidth-1:0] local_shift_adj;
+    logic [OutSuperFmtExpBits+1-ShiftAmountWidth:0] overflow;
+    logic                                           overflow_adj;
+    logic [ShiftAmountWidth-1:0]                    local_shift;
+    logic [ShiftAmountWidth-1:0]                    local_shift_adj;
 
+    // TODO: Check if overflow is optimizable
     assign {overflow,local_shift}          = in_shift + in_shifts_norm[i] + scale_shift_adj_q[i/BlockSize];
     assign {overflow_adj, local_shift_adj} = local_shift + AdjTable[cfg_exp_max_exp_q.num_joins][i%MaxInWidth] * ((InSuperFmtManBits+InManUnnorm) * 2); // Adjust the local shift if it is part of a larger mantissa
     assign in_shifts_final_d[i]            = |overflow || overflow_adj ? '1 : local_shift_adj;
@@ -1084,7 +1071,7 @@ module auteur_dotp
   assign in_shifts_final_valid_d = maximum_exponent_valid_q;
 
   `AUTEUR_PIPE(y_shift_pipe             , PipeCfg.input_path.exponent_path.final_shifts, logic [ShiftAmountWidth-1:0]          , y_shift_d             , y_shift_q             , in_shifts_final_valid_d)
-  `AUTEUR_PIPE(max_exp_final_shifts_pipe, PipeCfg.input_path.exponent_path.final_shifts, logic [OutSuperFmtExpBits-1:0]        , max_exp_final_shifts_d, max_exp_final_shifts_q, in_shifts_final_valid_d)
+  `AUTEUR_PIPE(max_exp_final_shifts_pipe, PipeCfg.input_path.exponent_path.final_shifts, logic [OutSuperFmtExpBits+1:0]        , max_exp_final_shifts_d, max_exp_final_shifts_q, in_shifts_final_valid_d)
   `AUTEUR_PIPE(in_shifts_final_pipe     , PipeCfg.input_path.exponent_path.final_shifts, logic [NrIn-1:0][ShiftAmountWidth-1:0], in_shifts_final_d     , in_shifts_final_q     , in_shifts_final_valid_d)
   `AUTEUR_PIPE_VALID(final_shift_pipe_valid, PipeCfg.input_path.exponent_path.final_shifts, in_shifts_final_valid_d, in_shifts_final_valid_q)  // Do we need this? We should be synchronized with the mantissa path at this point...
 
@@ -1129,7 +1116,7 @@ module auteur_dotp
   // Final Accumulation
 
   logic signed [MantAccWidth-1:0]               mant_acc_d, mant_acc_q;
-  logic [OutSuperFmtExpBits-1:0]                exp_acc_d, exp_acc_q;
+  logic [OutSuperFmtExpBits+1:0]                exp_acc_d, exp_acc_q;
   logic                                         acc_valid_d, acc_valid_q;
 
   logic signed [NrIn-1:0][MantAccFracWidth+4:0] scale_in_prod_mant_signed;
@@ -1138,7 +1125,7 @@ module auteur_dotp
   typedef logic [2*InSuperFmtManBits+2*ScaleSuperFmtManBits+3:0] scale_in_prod_mant_t;
 
   always_comb begin : sum_mantissae
-    mant_acc_d = signed'({y_sign_acc_q ? {1'b1,y_flags_q.is_denormal,~y_mant_acc_q}+1'b1 : {1'b0,~y_flags_q.is_denormal,y_mant_acc_q},{(AccRoundBits){1'b0}}}) >>> y_shift_q;
+    mant_acc_d = signed'({y_sign_acc_q ? {1'b1,y_flags_q.is_denormal,~y_mant_acc_q}+1'b1 : {1'b0,~y_flags_q.is_denormal,y_mant_acc_q},{(AccExtraBits){1'b0}}}) >>> y_shift_q;
 
     for (int unsigned i = 0; i < NrIn; i++) begin
       scale_in_prod_mant_signed[i] =  signed'({scale_in_prod_sign_q[i] ? ~scale_in_prod_mant_q[i]+1'b1 : {1'b0,scale_in_prod_mant_q[i]},{(MantAccFracWidth-2*InSuperFmtManBits-2*ScaleSuperFmtManBits){1'b0}}});
@@ -1151,7 +1138,7 @@ module auteur_dotp
   assign acc_valid_d = scale_in_prod_valid_q;
 
   `AUTEUR_PIPE(mant_acc_pipe, PipeCfg.accumulation, logic [MantAccWidth-1:0]      , mant_acc_d, mant_acc_q, acc_valid_d)
-  `AUTEUR_PIPE(exp_acc_pipe , PipeCfg.accumulation, logic [OutSuperFmtExpBits-1:0], exp_acc_d , exp_acc_q , acc_valid_d)
+  `AUTEUR_PIPE(exp_acc_pipe , PipeCfg.accumulation, logic [OutSuperFmtExpBits+1:0], exp_acc_d , exp_acc_q , acc_valid_d)
   `AUTEUR_PIPE_VALID(acc_valid_pipe, PipeCfg.accumulation, acc_valid_d, acc_valid_q)
 
 
@@ -1205,7 +1192,9 @@ module auteur_dotp
   logic [MantAccWidth:0]             final_mant_pre_round;
 
   logic [OutSuperFmtExpBits-1:0]     final_exp_pre_overflow;
-  logic                              final_exp_overflow;
+  logic [1:0]                        final_exp_overflow;
+  logic                              final_exp_positive_overflow, final_exp_negative_overflow;
+  logic                              res_is_denormal;
 
   fp_flags_t                         final_flags_d, final_flags_q;
 
@@ -1220,19 +1209,27 @@ module auteur_dotp
     .empty_o (mant_acc_is_zero)
   );
 
+  // Here, 2 bits are not theoretically sufficient to identify every possible overflow, however, the ones we cannot identify cannot happen in practice, since MX only applies to formats with 5 or less exponent bits
   assign {final_exp_overflow,final_exp_pre_overflow} = mant_acc_lz < MantAccIntWidth ? exp_acc_q + (MantAccIntWidth - 1 - mant_acc_lz) : exp_acc_q - (mant_acc_lz - MantAccIntWidth + 1);
-  assign final_exp_d                                 = final_exp_pre_overflow;
+  assign final_exp_d                                 = ((final_exp_positive_overflow | final_exp_negative_overflow)) ? '0 : final_exp_pre_overflow;
 
-  assign final_mant_pre_round = mant_acc_lz < MantAccIntWidth ? mant_acc_unsigned >> (MantAccIntWidth - 1 - mant_acc_lz) : mant_acc_unsigned << (mant_acc_lz - MantAccIntWidth + 1);
-  assign final_mant_d         = final_mant_pre_round[OutSuperFmtManBits+AccRoundBits-1:AccRoundBits] + (AccRoundBits != 0 ? final_mant_pre_round[AccRoundBits-1] : '0);
+  assign final_exp_positive_overflow = ~final_exp_overflow[1] & final_exp_overflow[0];
+  assign final_exp_negative_overflow = final_exp_overflow[1];
+
+  // A result is denormal if the mantissa requires a left shift to be normalized but the required shift amount is either negative or zero
+  assign res_is_denormal = final_exp_negative_overflow || final_exp_pre_overflow == '0;
+
+  // If the result is denormal we need to shift the mantissa by the pre-normalization exponent
+  assign final_mant_pre_round = res_is_denormal ? (exp_acc_q[OutSuperFmtExpBits+1] ? mant_acc_unsigned >> ~exp_acc_q[$clog2(MantAccWidth-1)-1:0] + 2'd2 : mant_acc_unsigned << (exp_acc_q[$clog2(MantAccWidth-1)-1:0] - 1)) : (mant_acc_lz < MantAccIntWidth ? mant_acc_unsigned >> (MantAccIntWidth - 1 - mant_acc_lz) : mant_acc_unsigned << (mant_acc_lz - MantAccIntWidth + 1));
+  assign final_mant_d         = final_mant_pre_round[OutSuperFmtManBits+AccExtraBits-1:AccExtraBits];
 
   assign final_sign_d         = mant_acc_q[MantAccWidth-1];
 
   assign norm_valid_d         = acc_valid_q;
 
-  assign final_flags_d.is_zero     = (mant_acc_is_zero | (final_exp_overflow && mant_acc_lz >= MantAccIntWidth)) & ~res_is_nan_q;
-  assign final_flags_d.is_denormal = 1'b0; // Not used
-  assign final_flags_d.is_infinity = ~final_flags_d.is_zero & ~res_is_nan_q & (res_is_infinity_q | maximum_exponent_overflow_q | (final_exp_overflow && mant_acc_lz < MantAccIntWidth));
+  assign final_flags_d.is_zero     = mant_acc_is_zero & ~res_is_nan_q;
+  assign final_flags_d.is_denormal = res_is_denormal;
+  assign final_flags_d.is_infinity = ~final_flags_d.is_zero & ~res_is_nan_q & (res_is_infinity_q | final_exp_positive_overflow);
   assign final_flags_d.is_nan      = res_is_nan_q;
 
   `AUTEUR_PIPE(final_sign_pipe , PipeCfg.normalization, logic                         , final_sign_d , final_sign_q , norm_valid_d)

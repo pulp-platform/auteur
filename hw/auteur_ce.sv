@@ -20,7 +20,7 @@ module auteur_ce
   parameter int unsigned    ScaleSuperFmtManBits = 1,
   parameter int unsigned    ScaleSuperFmtExpBits = 1,
   parameter bit             InManUnnorm = 0,
-  parameter int unsigned    AccRoundBits = 1,
+  parameter int unsigned    AccExtraBits = 1,
   parameter int unsigned    YDelay = 0,
   parameter int unsigned    ScalesDelay = 0,
   parameter dotp_pipe_cfg_t PipeCfg = '{default: '0},
@@ -201,7 +201,7 @@ module auteur_ce
     .ScaleSuperFmtManBits (ScaleSuperFmtManBits),
     .ScaleSuperFmtExpBits (ScaleSuperFmtExpBits),
     .InManUnnorm (InManUnnorm),
-    .AccRoundBits (AccRoundBits),
+    .AccExtraBits (AccExtraBits),
     .YDelay (YDelay),
     .ScalesDelay (ScalesDelay),
     .PipeCfg (PipeCfg)

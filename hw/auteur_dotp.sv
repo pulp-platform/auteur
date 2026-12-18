@@ -274,22 +274,20 @@ module auteur_dotp
       logic                   exp_carry;
 
       if (InManUnnorm == 0) begin
-        //always_comb begin : concat_mantissae
-          for (genvar e = 0; e < StageWidth; e++) begin
-            for (genvar i = 0; i < JoinWidth; i++) begin
-              assign x_cat[e][i*InSuperFmtManBits+:InSuperFmtManBits] = x_mant_q[(c+e)*JoinWidth+i];
-              assign w_cat[e][i*InSuperFmtManBits+:InSuperFmtManBits] = w_mant_q[(c+e)*JoinWidth+i];
-            end
-
-            if (e != StageWidth-1) begin
-              assign x_cat[e][InSuperFmtManBits*JoinWidth] = 1'b0;
-              assign w_cat[e][InSuperFmtManBits*JoinWidth] = 1'b0;
-            end else begin
-              assign x_cat[e][InSuperFmtManBits*JoinWidth] = (((c+StageWidth)*JoinWidth-1)%MaxInWidth)+1 == LeadingBitPositionsTable[cfg_mant_inputs_q.num_joins][((c+StageWidth)*JoinWidth-1)%MaxInWidth] ? ~x_flags_q[(c+e+1)*JoinWidth-1].is_denormal : 1'b0;
-              assign w_cat[e][InSuperFmtManBits*JoinWidth] = (((c+StageWidth)*JoinWidth-1)%MaxInWidth)+1 == LeadingBitPositionsTable[cfg_mant_inputs_q.num_joins][((c+StageWidth)*JoinWidth-1)%MaxInWidth] ? ~w_flags_q[(c+e+1)*JoinWidth-1].is_denormal : 1'b0;
-            end
+        for (genvar e = 0; e < StageWidth; e++) begin
+          for (genvar i = 0; i < JoinWidth; i++) begin
+            assign x_cat[e][i*InSuperFmtManBits+:InSuperFmtManBits] = x_mant_q[(c+e)*JoinWidth+i];
+            assign w_cat[e][i*InSuperFmtManBits+:InSuperFmtManBits] = w_mant_q[(c+e)*JoinWidth+i];
           end
-        //end
+
+          if (e != StageWidth-1) begin
+            assign x_cat[e][InSuperFmtManBits*JoinWidth] = 1'b0;
+            assign w_cat[e][InSuperFmtManBits*JoinWidth] = 1'b0;
+          end else begin
+            assign x_cat[e][InSuperFmtManBits*JoinWidth] = (((c+StageWidth)*JoinWidth-1)%MaxInWidth)+1 == LeadingBitPositionsTable[cfg_mant_inputs_q.num_joins][((c+StageWidth)*JoinWidth-1)%MaxInWidth] ? ~x_flags_q[(c+e+1)*JoinWidth-1].is_denormal : 1'b0;
+            assign w_cat[e][InSuperFmtManBits*JoinWidth] = (((c+StageWidth)*JoinWidth-1)%MaxInWidth)+1 == LeadingBitPositionsTable[cfg_mant_inputs_q.num_joins][((c+StageWidth)*JoinWidth-1)%MaxInWidth] ? ~w_flags_q[(c+e+1)*JoinWidth-1].is_denormal : 1'b0;
+          end
+        end
       end else begin
         for (genvar e = 0; e < StageWidth; e++) begin : concat_mantissae
           assign x_cat[e] = x_mant_q[(c+e+1)*JoinWidth-1:(c+e)*JoinWidth];
@@ -1124,13 +1122,18 @@ module auteur_dotp
   typedef logic [OutSuperFmtManBits+1:0]                         y_mant_signed_t;
   typedef logic [2*InSuperFmtManBits+2*ScaleSuperFmtManBits+3:0] scale_in_prod_mant_t;
 
-  always_comb begin : sum_mantissae
-    mant_acc_d = signed'({y_sign_acc_q ? {1'b1,y_flags_q.is_denormal,~y_mant_acc_q}+1'b1 : {1'b0,~y_flags_q.is_denormal,y_mant_acc_q},{(AccExtraBits){1'b0}}}) >>> y_shift_q;
+  for (genvar i = 0; i < NrIn; i++) begin : assign_scale_in_prod_mant_signed
+    // We add the +1 in the negative value calculation after truncation to even out the bias
+    assign scale_in_prod_mant_signed[i] = signed'({scale_in_prod_sign_q[i] ? {1'b1,~scale_in_prod_mant_q[i]} : {1'b0,scale_in_prod_mant_q[i]}, {(MantAccFracWidth-2*InSuperFmtManBits-2*ScaleSuperFmtManBits){scale_in_prod_sign_q[i]}}}) >>> in_shifts_final_q[i];
+  end
 
-    for (int unsigned i = 0; i < NrIn; i++) begin
-      scale_in_prod_mant_signed[i] =  signed'({scale_in_prod_sign_q[i] ? ~scale_in_prod_mant_q[i]+1'b1 : {1'b0,scale_in_prod_mant_q[i]},{(MantAccFracWidth-2*InSuperFmtManBits-2*ScaleSuperFmtManBits){1'b0}}});
-      mant_acc_d                   += signed'(scale_in_prod_mant_signed[i]) >>> in_shifts_final_q[i];
-    end
+  always_comb begin : sum_mantissae
+   mant_acc_d = signed'({y_sign_acc_q ? {1'b1,y_flags_q.is_denormal,~y_mant_acc_q}+1'b1 : {1'b0,~y_flags_q.is_denormal,y_mant_acc_q},{(AccExtraBits){1'b0}}}) >>> y_shift_q;
+
+   for (int unsigned i = 0; i < NrIn; i++) begin
+     mant_acc_d                   += signed'(scale_in_prod_mant_signed[i]);
+     mant_acc_d                   += scale_in_prod_sign_q[i];
+   end
   end
 
   assign exp_acc_d = max_exp_final_shifts_q >= y_exp_acc_q ? max_exp_final_shifts_q : y_exp_acc_q;
